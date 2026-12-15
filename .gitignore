@@ -1,0 +1,28 @@
+# --- Private trading data: never commit (this repo is public) ---
+journal/
+data/private/
+data/figures/
+reports/out/
+reports/figures/
+*.robinhood.csv
+activity_*.csv
+
+# Secrets
+.env
+*.key
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+build/
+dist/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,199 @@
+"""Markdown builders for desk reviews and trade cards. render_pdf() turns the same text into a PDF."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+import numpy as np
+import pandas as pd
+
+from ..analysis.metrics import summary_table
+from ..models import OrderTicket
+
+
+def money(x) -> str:
+    if x is None or (isinstance(x, float) and np.isnan(x)):
+        return "n/a"
+    return f"-${abs(x):,.2f}" if x < 0 else f"${x:,.2f}"
+
+
+def num(x, nd=2) -> str:
+    if x is None or (isinstance(x, float) and np.isnan(x)):
+        return "n/a"
+    return f"{x:,.{nd}f}"
+
+
+def md_table(headers: list[str], rows: list[list]) -> str:
+    out = ["| " + " | ".join(headers) + " |", "|" + "|".join("---" for _ in headers) + "|"]
+    out += ["| " + " | ".join(str(c).replace("|", "/") for c in r) + " |" for r in rows]
+    return "\n".join(out)
+
+
+def auto_postmortem(tr, t: OrderTicket | None) -> str:
+    """Deterministic first-pass read of how the trade went against its own plan."""
+    if t is None:
+        return ("No pre-trade plan was recorded, so there is no R-multiple and nothing to grade the exit "
+                "against. Log the plan before the next trade with `desk plan`.")
+    r = tr.r_multiple
+    if tr.exit_reason == "stop":
+        if not np.isnan(r) and r < -1.3:
+            return f"Stopped out for {r:.2f}R, worse than the planned -1R: slippage or a gap through the stop."
+        return (f"Stopped at the planned invalidation for {r:.2f}R. The loss was the size the plan allowed; "
+                f"that is the system working. Question to ask: was the setup valid when it was taken?")
+    if tr.exit_reason == "target":
+        return f"Target hit for {r:.2f}R, as planned."
+    if tr.exit_reason == "trail":
+        return f"Trailing stop locked in {r:.2f}R after the trade moved in favor; the plan let the winner run."
+    if tr.exit_reason == "time":
+        return f"Time stop: the move did not come within the holding window; closed for {r:.2f}R."
+    if tr.exit_reason == "close":
+        return (f"Held to the close per the rule for {r:.2f}R. "
+                + ("The winner was allowed to run, which is where this setup's edge comes from."
+                   if tr.pnl > 0 else "Neither stop nor target was hit; a small loss at the close."))
+    return f"Exit: {tr.exit_reason or 'manual'} for {num(r)}R."
+
+
+def trade_card_md(tr, t: OrderTicket | None, chart_rel: str | None = None, level: str = "###") -> str:
+    inst = t.contract if t is not None and t.contract else tr.symbol
+    head = f"{level} {tr.trade_id}: {inst}, {tr.source}" + (f", {t.decision.setup}" if t else "")
+    lines = [head, ""]
+    lines.append(md_table(
+        ["Direction", "Entry", "Exit", "Qty", "P&L", "R", "Exit", "Held"],
+        [[tr.direction, money(tr.entry_price), money(tr.exit_price), num(tr.qty, 0), money(tr.pnl),
+          num(tr.r_multiple), tr.exit_reason or "-", f"{tr.hold_minutes:,.0f} min"]],
+    ))
+    lines.append("")
+    if t is not None:
+        d = t.decision
+        unit = {"option": "contracts", "crypto": "units"}.get(t.asset_type, "shares")
+        lines += [f"**Thesis.** {d.thesis}", "",
+                  f"**Plan.** {t.entry_type} entry {money(t.entry_price)}, stop {money(t.stop_price)}, "
+                  f"target {money(t.target_price) if t.target_price is not None else 'none (exit rules)'}; "
+                  f"risk {money(t.risk_dollars)} on {t.qty:g} {unit}.", ""]
+        if d.signals:
+            lines += ["**Signals the decision used.**", "",
+                      md_table(["Signal", "Value"], [[k, v] for k, v in d.signals.items()]), ""]
+        if d.invalidation:
+            lines += [f"**Invalidation.** {d.invalidation}", ""]
+        if d.targets:
+            lines += [f"**Exit plan.** {d.targets}", ""]
+        if d.alternatives:
+            lines += [f"**Alternatives considered.** {d.alternatives}", ""]
+        if d.risks:
+            lines += ["**Known risks at entry.**", ""] + [f"- {x}" for x in d.risks] + [""]
+        if d.review:
+            lines += ["> **Reviewer.** " + d.review.replace("\n", " "), ""]
+    lines += [f"**Post-mortem (automatic).** {auto_postmortem(tr, t)}", ""]
+    if t is not None and t.decision.postmortem:
+        lines += [f"**Post-mortem (yours).** {t.decision.postmortem}", ""]
+    if chart_rel:
+        lines += [f"![Price path with plan levels. Dashed: entry, red: stop, markers: actual fills.]({chart_rel})", ""]
+    return "\n".join(lines)
+
+
+def review_md(trades: pd.DataFrame, tickets: dict[str, OrderTicket], scans: dict[str, pd.DataFrame],
+              figures: dict[str, str], title: str, subtitle: str = "", synthetic: bool | str = False) -> str:
+    gen = datetime.now().strftime("%Y-%m-%d %H:%M")
+    L = [f"# {title}", f"_{subtitle or 'Desk review'} · generated {gen}_", ""]
+    if synthetic:
+        extra = f" {synthetic}" if isinstance(synthetic, str) else ""
+        L += ["> **Synthetic data.** Every price in this report was generated by `desk/sim.py` to exercise "
+              "the pipeline. The symbols are fake and the results say nothing about whether any strategy "
+              f"works on real markets.{extra}", ""]
+
+    L += ["## Scoreboard", ""]
+    if trades.empty:
+        L += ["No closed trades in this period.", ""]
+        return "\n".join(L)
+    st = summary_table(trades, "source")
+    L.append(md_table(
+        ["Source", "Trades", "Win %", "Total P&L", "Avg win", "Avg loss", "Expectancy", "Exp. R",
+         "Profit factor", "Max DD"],
+        [[r["source"], r["trades"], num(r["win_rate_pct"], 1), money(r["total_pnl"]), money(r["avg_win"]),
+          money(r["avg_loss"]), money(r["expectancy"]), num(r["expectancy_R"]), num(r["profit_factor"]),
+          money(r["max_drawdown"])] for _, r in st.iterrows()],
+    ))
+    L += ["", "How to read it: **expectancy** is the average P&L per trade; **Exp. R** is the same in units of "
+          "planned risk, which is comparable across position sizes and between you and the agents. A low win "
+          "rate is fine when winners are several R; a high win rate is not fine if one loss erases ten wins.", ""]
+
+    for key, cap in [("equity_curve", "Cumulative P&L by source, in exit order."),
+                     ("r_multiples", "Each closed trade in R (P&L divided by planned risk), in exit order."),
+                     ("pnl_by_source", "Total P&L by source."),
+                     ("pnl_by_hour", "Total P&L by hour of entry (all sources).")]:
+        if key in figures:
+            L += [f"![{cap}]({figures[key]})", ""]
+
+    L += ["## Trades", ""]
+    L.append(md_table(
+        ["ID", "Source", "Instrument", "Entry", "Exit", "Qty", "P&L", "R", "Exit reason"],
+        [[r.trade_id, r.source, r.instrument, pd.Timestamp(r.entry_time).strftime("%m-%d %H:%M"),
+          pd.Timestamp(r.exit_time).strftime("%m-%d %H:%M"), f"{r.qty:g}", money(r.pnl), num(r.r_multiple),
+          r.exit_reason or "-"] for r in trades.itertuples()],
+    ))
+    L.append("")
+
+    if scans:
+        L += ["## How the agents decided", "",
+              "Every agent run saves its full scan: each candidate it looked at, the numbers, and why it was "
+              "taken or passed. Selected first, then the closest misses.", ""]
+        for name, sc in scans.items():
+            if sc.empty:
+                continue
+            L += scan_md(name, sc)
+    L.append("")
+
+    L += ["## Trade cards", "", "One card per closed trade: the argument made before entry, then what happened.", ""]
+    for tr in trades.itertuples():
+        L.append(trade_card_md(tr, tickets.get(tr.ticket_id), figures.get(f"trade_{tr.trade_id}")))
+        L.append("---")
+        L.append("")
+
+    L += ["## Your notes", "",
+          "- What did the agents see that I missed, and what did I see that they could not?",
+          "- Which losses were plan-following losses, and which were mistakes?",
+          "- One rule to change, test on paper, or keep:", ""]
+    return "\n".join(L)
+
+
+def scan_md(name: str, sc: pd.DataFrame) -> list[str]:
+    """Render one saved scan, whichever agent wrote it."""
+    L = [f"### Scan {name}", ""]
+    if "rel_volume" in sc:                                   # ORB stocks-in-play scan
+        sel = sc[sc["selected"]]
+        rest = sc[~sc["selected"] & sc["reason"].ne("not enough data")].sort_values("rel_volume", ascending=False).head(4)
+        show = pd.concat([sel, rest])
+        L.append(md_table(
+            ["Symbol", "Taken", "Rel. vol", "OR high", "OR low", "ATR14", "Gap %", "Candle", "Reason"],
+            [[r.symbol, "yes" if r.selected else "no", num(r.rel_volume), num(r.or_high), num(r.or_low),
+              num(r.atr14), num(r.gap_pct), r.direction, r.reason] for r in show.itertuples()]))
+    elif "contract" in sc:                                   # options overlay contract scan
+        sel = sc[sc["reason"] == "selected"]
+        rest = sc[sc["reason"] != "selected"]
+        if "payoff_ratio" in rest:
+            rest = rest.sort_values("payoff_ratio", ascending=False, na_position="last")
+        show = pd.concat([sel, rest.head(5)])
+        g = lambda r, k: getattr(r, k, float("nan"))
+        L.append(md_table(
+            ["Contract", "Bid", "Ask", "IV", "Fair @ fcst vol", "Edge %", "Delta", "Payoff", "Reason"],
+            [[r.contract, num(r.bid), num(r.ask), num(g(r, "iv"), 3), num(g(r, "fair_at_forecast"), 2),
+              num(g(r, "vol_edge_pct"), 1), num(g(r, "delta"), 2), num(g(r, "payoff_ratio")), r.reason]
+             for r in show.itertuples()]))
+    elif "breakout_level" in sc:                             # crypto bar-by-bar evaluations
+        counts = sc["reason"].astype(str).str.replace(r"\(.*", "", regex=True).str.replace(r"[0-9.]+.*", "", regex=True)
+        vc = counts.str.strip().value_counts()
+        L += [f"{len(sc)} bar evaluations. Outcomes: " + "; ".join(f"{k or 'other'} {v}" for k, v in vc.items()) + ".", ""]
+        sel = sc[sc["selected"].astype(str) == "True"]
+        if not sel.empty:
+            L.append(md_table(
+                ["Symbol", "Bar end", "Close", "Breakout level", "Vol ratio", "Target %", "Round trip %", "Fees in R"],
+                [[r.symbol, str(r.bar_end)[:16], num(r.close), num(r.breakout_level), num(r.vol_ratio),
+                  num(r.target_pct), num(r.round_trip_cost_pct), num(r.fees_in_R)] for r in sel.itertuples()]))
+        fee = sc[sc["reason"].astype(str).str.startswith("fee gate")]
+        if not fee.empty:
+            L += ["", f"The fee gate rejected {len(fee)} otherwise valid breakouts: their targets were too small "
+                      "relative to the venue's round-trip cost."]
+    else:
+        L.append(md_table(list(sc.columns)[:8], sc.head(8).iloc[:, :8].values.tolist()))
+    L.append("")
+    return L

@@ -1,0 +1,133 @@
+# Desk configuration. The risk gate reads this on every run.
+#
+# mode: paper -> agents trade simulated books (fills from bars, no money moves)
+#       live  -> agents only PROPOSE; you approve each ticket with a typed phrase (desk approve),
+#                then an MCP client (Claude Code + Robinhood Trading MCP) places it with Robinhood's
+#                preview and your yes per order. Nothing in this repo places live orders unattended.
+mode: paper
+
+journal_dir: journal
+reports_dir: reports/out
+
+# Bankrolls. Equity = start + realized P&L, so winnings are reinvested and losses shrink size.
+books:
+  equities:
+    start_equity: 250
+    risk_profile: aggressive
+    agents: [orb]
+    options_overlay: true        # turn ORB signals into calls/puts when options are cheap (puts = short side)
+    prefer: options              # options | stock: when both qualify, which to take
+  crypto:
+    start_equity: 250
+    risk_profile: crypto_aggressive
+    venue: kraken_pro            # fee model used for sizing, the fee gate and paper fills
+    symbols: [BTC-USD, ETH-USD, SOL-USD]
+    agents: [crypto_breakout]
+
+# Fees per side in basis points at the lowest-volume tier (what a $500 account pays).
+# Sources and dates in docs/research/05-crypto-and-fees.md. Check your own fee screen.
+venues:
+  kraken_pro:            {maker_bps: 40, taker_bps: 80}
+  coinbase_advanced_us:  {maker_bps: 50, taker_bps: 90}
+  robinhood_crypto:      {maker_bps: 95, taker_bps: 95}   # default route: ~0.95% inside the spread each way
+  alpaca:                {maker_bps: 15, taker_bps: 25}   # paper trading available; check state availability
+
+risk_profile: aggressive         # default profile for commands that do not name a book
+
+risk_profiles:
+  aggressive:
+    max_risk_per_trade_pct: 2.0      # equity lost if the stop is hit
+    max_daily_loss_pct: 6.0          # no new entries once realized loss today reaches this
+    max_open_positions: 3
+    max_position_pct: 50.0           # largest single position, % of equity (notional)
+    min_price: 2.0
+    min_reward_risk: 1.5             # only checked when a ticket has a target
+    no_new_entries_after: "15:30"
+    require_stop: true
+    allow_short: false               # no stock short sales for agents on Robinhood: bearish = puts
+    max_option_risk_pct: 10.0        # with $250, one contract can risk at most $25 at its stop
+    max_option_premium_pct: 25.0     # and cost at most $62.50
+    min_option_premium: 0.10
+  crypto_aggressive:
+    max_risk_per_trade_pct: 2.0
+    max_daily_loss_pct: 6.0
+    max_open_positions: 2
+    max_position_pct: 100.0          # spot, no leverage: a position can use the whole crypto book
+    min_price: 0.0
+    min_reward_risk: 1.5
+    no_new_entries_after: "23:59"    # 24/7 market
+    require_stop: true
+    allow_short: false
+  standard:
+    max_risk_per_trade_pct: 0.5
+    max_daily_loss_pct: 2.0
+    max_open_positions: 2
+    max_position_pct: 25.0
+    min_price: 5.0
+    min_reward_risk: 2.0
+    no_new_entries_after: "15:00"
+    require_stop: true
+    allow_short: false
+
+paper:
+  auto_approve: true    # agents may trade the PAPER books without asking. Ignored in live mode.
+  slippage_bps: 5
+
+agents:
+  orb:
+    # Opening Range Breakout on "stocks in play" (Zarattini, Barbon & Aziz 2024; docs/research/02)
+    opening_range_minutes: 5
+    top_n: 5
+    min_relative_volume: 1.5
+    min_price: 5.0
+    min_atr: 0.50
+    stop_atr_fraction: 0.10
+    target_r: null              # null = hold to the close
+    lookback_days: 14
+    bearish: signal             # signal = emit bearish tickets for the options overlay (puts); skip = ignore
+  options_overlay:
+    # American-option vol-edge filter (docs/research/04)
+    min_dte: 1
+    max_dte: 10
+    min_abs_delta: 0.35
+    max_abs_delta: 0.65
+    max_spread_pct: 0.10
+    min_open_interest: 100
+    min_volume: 10
+    min_vol_edge: 0.0
+    min_payoff_ratio: 1.5
+    hold_hours: 2.0
+    risk_free: 0.045
+  crypto_breakout:
+    # 1-hour bars by default: at entry-tier fees (Kraken 0.40%/0.80%, Coinbase US 0.50%/0.90%) a
+    # 15-minute breakout's target is smaller than 3x the round-trip cost, so the fee gate blocks it.
+    bar_minutes: 60
+    lookback: 24                # breakout above the last 24 hours' high
+    ema_len: 50
+    atr_len: 14
+    min_vol_ratio: 1.5
+    stop_atr: 2.0
+    target_atr: 6.0
+    trail_atr: 3.0
+    trail_after_r: 1.0
+    max_hold_min: 2880          # 2 days
+    cooldown_min: 120
+    fee_multiple: 3.0           # skip trades whose target is < 3x the round-trip cost
+
+llm_reviewer:
+  enabled: false
+  model: claude-sonnet-5-5
+  max_tokens: 800
+
+runner:
+  poll_seconds: 60
+  crypto: true
+  equities: true                # needs: pip install -e ".[data]" (yfinance, delayed data, paper only)
+  crypto_store: data/private/crypto
+  equities_universe: config/universe.yaml
+  daily_report_utc: "00:10"     # crypto book review
+  equities_report_et: "16:20"   # equities book review
+
+notify:
+  ntfy_topic: ""                # or NTFY_TOPIC in .env; subscribe to the same topic in the ntfy phone app
+  ntfy_server: https://ntfy.sh

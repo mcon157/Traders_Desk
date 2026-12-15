@@ -1,0 +1,28 @@
+# systemd USER service for the always-on desk runner.
+# Installed by deploy/install_linux.sh to ~/.config/systemd/user/traders-desk.service
+# Logs:    journalctl --user -u traders-desk -f      (and journal/runner.log in the repo)
+# Control: systemctl --user stop|start|restart|status traders-desk
+
+[Unit]
+Description=Traders Desk runner (crypto 24/7 + equities session; paper unless config says live)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO__
+EnvironmentFile=-__REPO__/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=__REPO__/.venv/bin/desk run
+Restart=on-failure
+RestartSec=30
+# be a polite neighbour on a desktop
+Nice=5
+MemoryMax=1G
+# keep the process from writing outside the repo and /tmp
+ProtectSystem=strict
+ReadWritePaths=__REPO__ /tmp
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

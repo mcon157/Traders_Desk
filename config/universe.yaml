@@ -1,0 +1,33 @@
+# Scanning universe: materials + technology, high beta. See docs/research/01-materials-tech-universe.md.
+# Not a list of recommendations. Names move as baskets: treat same-theme positions as one bet.
+# Last reviewed: 2026-12-06
+
+themes:
+  rare_earths_critical_minerals:
+    tickers: [MP, USAR, CRML, TMC, UAMY, UUUU]
+    context_etf: REMX
+    catalysts: [US funding / equity stakes, DoD contracts, China export controls, stockpile policy, Greenland deals]
+  lithium_battery:
+    tickers: [ALB, SQM, LAC, QS, ENVX, AMPX]
+    context_etf: LIT
+    catalysts: [lithium price, EV demand data, battery-tech announcements]
+  copper:
+    tickers: [FCX, SCCO]
+    context_etf: COPX
+    catalysts: [China data, AI and grid sentiment, LME inventories, dollar]
+  nuclear_fuel_reactors:
+    tickers: [CCJ, UEC, LEU, OKLO, SMR, NNE]
+    context_etf: URA
+    catalysts: [NRC licensing steps, DOE awards and HALEU contracts, hyperscaler power deals, uranium spot]
+  semis_ai_hardware:
+    tickers: [NVDA, AMD, MU, AMAT, LRCX, KLAC, ONTO, AAOI]
+    context_etf: SMH
+    leveraged_intraday_only: [SOXL, SOXS]
+    catalysts: [hyperscaler capex, Micron/Nvidia earnings, export controls, data-center policy]
+  quantum:
+    tickers: [IONQ, RGTI, QBTS, QUBT]
+    catalysts: [funding and share sales, government interest, partnerships]
+
+filters:
+  min_price: 2.0             # aggressive profile floor; ORB agent uses 5.0
+  min_avg_dollar_volume: 20000000
